@@ -96,6 +96,56 @@ class ApiTests(unittest.TestCase):
         state = self.client.get("/api/state").get_json()
         self.assertEqual(state["machines"]["M1"]["capacity"], 99)
 
+    def test_headline_zero_one_capacity_accepts(self):
+        self.client.post("/api/capacity", json={"machine": "M1", "capacity": 0})
+        self.client.post("/api/capacity", json={"machine": "M2", "capacity": 1})
+        resp = self.client.post("/api/orders", json={
+            "quota": 1,
+            "pause_after_load": False,
+            "alarms": {"M1": "", "M2": "A1,D7\nA2,D7"},
+            "ledger": {"M1": "D7,甲班", "M2": ""},
+        })
+        self.assertEqual(resp.status_code, 200, resp.get_data(as_text=True))
+        body = resp.get_json()
+        self.assertTrue(body["ok"])
+        oid = body["order_id"]
+        deadline = time.time() + 5
+        order = None
+        while time.time() < deadline:
+            order = _find_order(self.client.get("/api/state").get_json(), oid)
+            if order["status"] in ("succeeded", "failed", "rejected"):
+                break
+            time.sleep(0.03)
+        self.assertEqual(order["status"], "succeeded")
+        self.assertEqual(len(order["assignments"]), 2)
+        self.assertEqual(order["actual_cross"], 1)
+        self.assertTrue(all(a["team"] == "甲班" for a in order["assignments"]))
+
+    def test_unknown_device_team_blank_and_one_row_per_alarm(self):
+        resp = self.client.post("/api/orders", json={
+            "quota": 5,
+            "pause_after_load": False,
+            "alarms": {"M1": "A1,DX\nA2,DX", "M2": ""},
+            "ledger": {"M1": "D1,甲班", "M2": ""},
+        })
+        oid = resp.get_json()["order_id"]
+        deadline = time.time() + 5
+        order = None
+        while time.time() < deadline:
+            order = _find_order(self.client.get("/api/state").get_json(), oid)
+            if order["status"] in ("succeeded", "failed"):
+                break
+            time.sleep(0.03)
+        self.assertEqual(order["status"], "succeeded")
+        self.assertEqual([a["alarm_id"] for a in order["assignments"]],
+                         ["A1", "A2"])
+        self.assertTrue(all(a["team"] is None for a in order["assignments"]))
+
+    def test_nodes_endpoint_reports_local_nodes(self):
+        body = self.client.get("/api/nodes").get_json()
+        self.assertTrue(body["ok"])
+        self.assertEqual(set(body["nodes"]), {"M1", "M2"})
+
     def test_pause_resume_with_failure_arm(self):
         resp = self.client.post("/api/orders", json={
             "quota": 9,

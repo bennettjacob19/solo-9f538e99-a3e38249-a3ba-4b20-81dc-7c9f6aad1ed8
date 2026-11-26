@@ -11,9 +11,13 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY app ./app
 
+RUN mkdir -p /data
+
 EXPOSE 5000
 
 HEALTHCHECK --interval=10s --timeout=3s --retries=5 \
   CMD python -c "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:5000/healthz').status==200 else 1)"
 
-CMD ["python", "-m", "flask", "--app", "app.server:create_app", "run", "--host", "0.0.0.0", "--port", "5000", "--with-threads"]
+# Default is the web/orchestration process.  docker-compose overrides this for
+# the independent M1 / M2 executor processes.
+CMD ["python", "-m", "app.server", "--host", "0.0.0.0", "--port", "5000"]

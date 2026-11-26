@@ -66,8 +66,8 @@ class StoreFlowTests(unittest.TestCase):
         self.assertIn("额度不足", order.reject_reason)
         self.assertEqual(self.store.reserved, {"M1": 0, "M2": 0})
 
-    def test_capacity_reservation_blocks_second_order(self):
-        # M1 ledger takes 4 of 5 rows; the second order needs 3 -> rejected.
+    def test_capacity_reservation_and_spill_and_block(self):
+        # M1 ledger takes 4 of 5 rows; it stays paused holding 4 slots.
         first = self.store.submit(
             quota=9,
             alarms_text={"M1": "A1,D1", "M2": ""},
@@ -78,16 +78,33 @@ class StoreFlowTests(unittest.TestCase):
         wait_status(first.order_id, self.store, store_mod.STATUS_PAUSED)
         self.assertEqual(self.store.remaining()["M1"], 1)
 
+        # Three more M1 rows: one fits M1, two spill to the idle M2, so an
+        # arrangement satisfying both spare capacities exists -> accepted.
         second = self.store.submit(
             quota=9,
             alarms_text={"M1": "A9,D9", "M2": ""},
             ledger_text={"M1": "D9,戊\nD10,己\nD11,庚", "M2": ""},
+            pause_after_load=True,
+        )
+        self.assertNotEqual(second.status, store_mod.STATUS_REJECTED,
+                            second.reject_reason)
+        wait_status(second.order_id, self.store, store_mod.STATUS_PAUSED)
+        self.assertEqual(self.store.reserved, {"M1": 5, "M2": 2})
+        self.assertEqual(self.store.remaining(), {"M1": 0, "M2": 3})
+
+        # A third order needing four slots with only three free everywhere is
+        # genuinely impossible -> rejected and reserves nothing extra.
+        third = self.store.submit(
+            quota=9,
+            alarms_text={"M1": "", "M2": "A7,D7"},
+            ledger_text={"M1": "", "M2": "D7,a\nD8,b\nD12,c\nD13,d"},
             pause_after_load=False,
         )
-        self.assertEqual(second.status, store_mod.STATUS_REJECTED)
-        self.assertIn("剩余台账容量", second.reject_reason)
+        self.assertEqual(third.status, store_mod.STATUS_REJECTED)
+        self.assertIn("剩余台账容量", third.reject_reason)
+        self.assertEqual(self.store.reserved, {"M1": 5, "M2": 2})
 
-        # another order can still be submitted while the first is paused
+        # another order can still be submitted while orders are paused
         other = self.store.submit(
             quota=9,
             alarms_text={"M1": "", "M2": "A8,D8"},
@@ -98,7 +115,10 @@ class StoreFlowTests(unittest.TestCase):
         wait_for(other.order_id, self.store)
 
         self.store.resume(first.order_id)
+        self.store.resume(second.order_id)
         self.assertEqual(wait_for(first.order_id, self.store),
+                         store_mod.STATUS_SUCCEEDED)
+        self.assertEqual(wait_for(second.order_id, self.store),
                          store_mod.STATUS_SUCCEEDED)
         self.assertEqual(self.store.reserved, {"M1": 0, "M2": 0})
 
@@ -155,6 +175,74 @@ class StoreFlowTests(unittest.TestCase):
         )
         self.assertEqual(order.status, store_mod.STATUS_REJECTED)
         self.assertIn("告警号在两台之间重复", order.reject_reason)
+
+    def test_headline_zero_one_capacity_same_device_two_alarms(self):
+        # The reported false "quota insufficient" bug: M1 cap 0, M2 cap 1,
+        # two same-device alarms on M2, ledger on M1, quota 1.
+        store = Store({"M1": 0, "M2": 1})
+        order = store.submit(
+            quota=1,
+            alarms_text={"M1": "", "M2": "A1,D7\nA2,D7"},
+            ledger_text={"M1": "D7,甲班", "M2": ""},
+            pause_after_load=False,
+        )
+        self.assertNotEqual(order.status, store_mod.STATUS_REJECTED,
+                            order.reject_reason)
+        self.assertEqual(order.placements, {"M1": [], "M2": ["D7"]})
+        self.assertEqual(store.reserved, {"M1": 0, "M2": 1})
+        wait_for(order.order_id, store)
+        done = store.orders[order.order_id]
+        self.assertEqual(done.status, store_mod.STATUS_SUCCEEDED)
+        self.assertEqual(done.actual_cross, 1)
+        self.assertEqual(done.actual_detail["load_cross"], 1)
+        self.assertEqual(len(done.assignments), 2)
+        self.assertTrue(all(a.team == "甲班" for a in done.assignments))
+        self.assertEqual(store.reserved, {"M1": 0, "M2": 0})
+
+    def test_paused_state_persists_and_restores(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            first = Store({"M1": 3, "M2": 3}, data_dir=tmp)
+            order = first.submit(
+                quota=4,
+                alarms_text={"M1": "A1,D1", "M2": "A2,D2\nA3,D1"},
+                ledger_text={"M1": "D1,甲班", "M2": "D2,乙班"},
+                pause_after_load=True,
+            )
+            oid = order.order_id
+            wait_status(oid, first, store_mod.STATUS_PAUSED)
+
+            # A brand-new Store over the same volume restores everything.
+            second = Store(data_dir=tmp)
+            restored = second.orders[oid]
+            self.assertEqual(restored.status, store_mod.STATUS_PAUSED)
+            self.assertEqual(restored.placements, order.placements)
+            self.assertEqual(second.reserved, first.reserved)
+            self.assertEqual(second._seq, 1)
+            self.assertGreaterEqual(restored.loaded_rows["M1"], 1)
+
+            # New orders keep joining by spare capacity and ids continue.
+            extra = second.submit(
+                quota=2,
+                alarms_text={"M1": "A9,D9", "M2": ""},
+                ledger_text={"M1": "D9,壬班", "M2": ""},
+                pause_after_load=False,
+            )
+            self.assertNotEqual(extra.status, store_mod.STATUS_REJECTED)
+            second.resume(oid)
+            wait_for(extra.order_id, second)
+            self.assertEqual(wait_for(oid, second), store_mod.STATUS_SUCCEEDED)
+            self.assertEqual(second.reserved, {"M1": 0, "M2": 0})
+
+            third = Store(data_dir=tmp)
+            nxt = third.submit(
+                quota=1,
+                alarms_text={"M1": "A10,D10", "M2": ""},
+                ledger_text={"M1": "D10,癸班", "M2": ""},
+                pause_after_load=False,
+            )
+            self.assertEqual(nxt.order_id, "O0003")
+            wait_for(nxt.order_id, third)
 
 
 if __name__ == "__main__":

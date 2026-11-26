@@ -1,11 +1,72 @@
 services:
+  # Independent executor process for M1: persists its own entered data on
+  # its own data volume and really serves cross-machine reads over HTTP.
+  m1:
+    build: .
+    image: alarm-dispatch-drill:latest
+    command: ["python", "-m", "app.machine_server", "--machine", "M1", "--port", "5000"]
+    environment:
+      MACHINE_ID: "M1"
+      M1_URL: "http://m1:5000"
+      M2_URL: "http://m2:5000"
+      MACHINE_DATA_DIR: "/data"
+    volumes:
+      - m1-data:/data
+    expose:
+      - "5000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:5000/healthz').status==200 else 1)"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  # Independent executor process for M2.
+  m2:
+    build: .
+    image: alarm-dispatch-drill:latest
+    command: ["python", "-m", "app.machine_server", "--machine", "M2", "--port", "5000"]
+    environment:
+      MACHINE_ID: "M2"
+      M1_URL: "http://m1:5000"
+      M2_URL: "http://m2:5000"
+      MACHINE_DATA_DIR: "/data"
+    volumes:
+      - m2-data:/data
+    expose:
+      - "5000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:5000/healthz').status==200 else 1)"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  # Web / orchestration process.  Its own volume restores order ids, placement,
+  # live reservations, pause state and cumulative actual reads on restart.
   web:
     build: .
     image: alarm-dispatch-drill:latest
     container_name: alarm-dispatch-drill
+    command: ["python", "-m", "app.server", "--host", "0.0.0.0", "--port", "5000"]
     ports:
       - "5000:5000"
     environment:
       # 开场各机可同时加载的台账行数上限（也可在页面无活动工单时调整）
       DEFAULT_LEDGER_CAP: "20"
+      WEB_DATA_DIR: "/data"
+      M1_URL: "http://m1:5000"
+      M2_URL: "http://m2:5000"
+    volumes:
+      - web-data:/data
+    depends_on:
+      m1:
+        condition: service_healthy
+      m2:
+        condition: service_healthy
     restart: unless-stopped
+
+volumes:
+  m1-data:
+  m2-data:
+  web-data:

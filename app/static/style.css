@@ -180,3 +180,26 @@ td.blank { color: #98a2b3; font-style: italic; }
 .events .ev { white-space: nowrap; }
 .events .t { color: #7f93b5; margin-right: 8px; }
 .empty { color: #74839a; font-size: 13px; padding: 8px 0; }
+
+.placement {
+  font-size: 12.5px;
+  color: #33455f;
+  background: #f2f6ff;
+  border: 1px solid #d5e1f7;
+  border-radius: 6px;
+  padding: 7px 10px;
+  margin-bottom: 10px;
+}
+.side {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  background: #eef1f6;
+  color: #5a6a82;
+}
+.side.succeeded { background: #def2e6; color: #1d7a44; }
+.side.failed { background: #fbe2e2; color: #b03a3a; }
+.side.running, .side.loading { background: #e2edff; color: #1f4fa3; }
+.plan-table th { background: #f3f6fb; }

@@ -9,7 +9,7 @@
 <body>
 <header>
   <h1>设备告警分派演练</h1>
-  <p class="sub">两台查询执行器（M1 / M2）接单、预留台账容量、跨机额度校验与告警关联的单进程模拟</p>
+  <p class="sub">两台独立进程执行器（M1 / M2）：接单、按装载位置预留、跨机实读计费、暂停/失败模拟、网页退出与原数据卷重启恢复</p>
 </header>
 
 <main>
@@ -28,7 +28,7 @@
       </div>
       {% endfor %}
     </div>
-    <p class="hint">容量只能在没有进行中工单时调整；接单瞬间按本单加载行数立即预留，工单结束（成功/失败）后释放。</p>
+    <p class="hint">容量只能在没有进行中工单时调整；接单瞬间按「装载位置」立即预留，工单结束（成功/失败）后释放。每台每单只装一批，每条台账至少装到一台。</p>
   </section>
 
   <!-- 录单 -->
@@ -40,25 +40,27 @@
       </label>
       <label class="check">
         <input type="checkbox" id="pause-after-load">
-        台账加载后暂停（暂停期间仍可提交另一单）
+        台账加载后暂停（暂停期间仍可按余量接入另一单）
       </label>
+      <button class="btn small" data-act="fill-scenario">填入题设复现场景（容量 0 / 1 · 同设备两告警 · 额度 1）</button>
     </div>
     <div class="machines">
       {% for m in machines %}
       <fieldset class="machine-input" data-machine="{{ m }}">
-        <legend>{{ m }} 录入区</legend>
-        <label>告警（每行「告警号,设备号」，告警号互异）
+        <legend>{{ m }} 录入区（由 {{ m }} 独立进程保存本机数据）</legend>
+        <label>告警（每行「告警号,设备号」，告警号全单互异）
           <textarea id="alarms-{{ m }}" rows="4" placeholder="A001,D01&#10;A002,D02"></textarea>
         </label>
-        <label>台账（每行「设备号,班组」，设备号互异）
+        <label>台账（每行「设备号,班组」，台账设备号全单互异）
           <textarea id="ledger-{{ m }}" rows="4" placeholder="D01,甲班&#10;D02,乙班"></textarea>
         </label>
       </fieldset>
       {% endfor %}
     </div>
-    <p class="hint">两台告警号全单互异、台账设备号全单互异；全单最多涉及 12 个设备。跨机读取告警正文或台账，每行都计入本单额度。</p>
+    <p class="hint">存在同时满足跨机额度与两台余量的安排即接单，自动选择跨机实读最少的装载/分派方案。跨机装载、远查原机台账、改派告警均向来源机实读并按行计费；本机已装台账可重复使用。全单最多涉及 12 个设备。</p>
     <div class="form-actions">
       <button class="btn primary" id="submit-order">接单分派</button>
+      <button class="btn danger small" data-act="admin-exit" title="模拟网页进程崩溃/退出；M1、M2 执行器进程不受影响">模拟网页进程退出</button>
       <span id="form-msg" class="form-msg"></span>
     </div>
   </section>

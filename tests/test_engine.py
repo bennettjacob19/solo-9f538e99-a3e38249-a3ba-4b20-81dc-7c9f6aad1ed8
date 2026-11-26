@@ -96,12 +96,72 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(plan.cross_rows, 0)
 
     def test_capacity_shortage_rejected(self):
+        # Neither machine has a free slot: no placement exists.
+        plan = evaluate_plan(
+            alarms([("A1", "D1")], []),
+            ledger([("D1", "甲班")], []),
+            quota=9,
+            capacities={"M1": 0, "M2": 0},
+            remaining={"M1": 0, "M2": 0},
+        )
+        self.assertFalse(plan.feasible)
+        self.assertIn("剩余台账容量", plan.reason)
+
+    def test_ledger_spills_to_other_machine(self):
+        # M1 has exactly one slot for two M1 ledger rows: the second row can
+        # be placed on M2, so an arrangement exists and the order is accepted.
         plan = evaluate_plan(
             alarms([("A1", "D1")], []),
             ledger([("D1", "甲班"), ("D2", "乙班")], []),
             quota=9,
             capacities={"M1": 20, "M2": 20},
             remaining={"M1": 1, "M2": 20},
+        )
+        self.assertTrue(plan.feasible, plan.reason)
+        self.assertEqual(plan.loads, {"M1": 1, "M2": 1})
+        self.assertEqual(plan.cross_rows, 1)
+
+    def test_headline_zero_one_cap_two_alarms_one_cross(self):
+        # M1 cap 0, M2 cap 1; M2 records two alarms of the same device; M1
+        # records that device's ledger; quota is one row.  The ledger row is
+        # cross-loaded once onto M2 and reused by both alarms.
+        plan = evaluate_plan(
+            alarms([], [("A1", "D7"), ("A2", "D7")]),
+            ledger([("D7", "甲班")], []),
+            quota=1,
+            capacities={"M1": 0, "M2": 1},
+            remaining={"M1": 0, "M2": 1},
+        )
+        self.assertTrue(plan.feasible, plan.reason)
+        self.assertEqual(plan.cross_rows, 1)
+        self.assertEqual(plan.detail["load_cross"], 1)
+        self.assertEqual(plan.loads, {"M1": 0, "M2": 1})
+        self.assertEqual(plan.placements["M2"], ["D7"])
+        self.assertEqual(len(plan.assignments), 2)
+        self.assertTrue(all(a.machine == "M2" for a in plan.assignments))
+        self.assertTrue(all(a.team == "甲班" for a in plan.assignments))
+        # loaded copy is reused: no per-alarm remote ledger query
+        self.assertEqual(plan.detail["query_cross"], 0)
+
+    def test_headline_quota_zero_still_rejected(self):
+        plan = evaluate_plan(
+            alarms([], [("A1", "D7"), ("A2", "D7")]),
+            ledger([("D7", "甲班")], []),
+            quota=0,
+            capacities={"M1": 0, "M2": 1},
+            remaining={"M1": 0, "M2": 1},
+        )
+        self.assertFalse(plan.feasible)
+        self.assertIn("额度不足", plan.reason)
+
+    def test_every_ledger_row_must_be_placed(self):
+        # A ledger row for a device no alarm uses still needs a slot somewhere.
+        plan = evaluate_plan(
+            alarms([("A1", "D1")], []),
+            ledger([("D1", "甲班"), ("D2", "乙班")], []),
+            quota=9,
+            capacities={"M1": 1, "M2": 0},
+            remaining={"M1": 1, "M2": 0},
         )
         self.assertFalse(plan.feasible)
         self.assertIn("剩余台账容量", plan.reason)
